@@ -1,6 +1,8 @@
 import { createServer } from 'node:http';
 import { timingSafeEqual } from 'node:crypto';
 import { pathToFileURL } from 'node:url';
+import { makeOAuth, oauthConfig, metadataPath } from './oauth.ts';
+import type { OAuth } from './oauth.ts';
 
 export const VERSION = '2026-07-28';
 const PREFIX = 'io.modelcontextprotocol/';
@@ -28,17 +30,25 @@ function decodeName(header: string | undefined): string | undefined {
   try { return new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(bytes); }
   catch { return undefined; }
 }
-export function makeServer(token: string) {
-  if (!/^[A-Za-z0-9_-]{32,128}$/.test(token)) throw new Error('Set BRIDGE_TEST_TOKEN to a random base64url token (32–128 characters).');
-  const expected = Buffer.from('Bearer ' + token);
+export function makeServer(token: string | OAuth) {
+  const oauth = typeof token === 'string' ? undefined : token;
+  if (typeof token === 'string' && !/^[A-Za-z0-9_-]{32,128}$/.test(token)) throw new Error('Set BRIDGE_TEST_TOKEN to a random base64url token (32–128 characters).');
+  const expected = typeof token === 'string' ? Buffer.from('Bearer ' + token) : undefined;
   return createServer({ requestTimeout: 10000, headersTimeout: 5000 }, async (req, res) => {
     const send = (status: number, body: unknown) => { res.writeHead(status, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff' }); res.end(JSON.stringify(body)); };
     const error = (status: number, id: unknown, code: number, message: string, data?: unknown) => send(status, { jsonrpc: '2.0', id, error: { code, message, ...(data === undefined ? {} : { data }) } });
     if (req.headers.origin !== undefined) return send(403, { error: 'Browser origins are not allowed in this local probe' });
+    if (oauth && req.url === metadataPath && req.method === 'GET') return send(200, oauth.metadata);
     if (req.url !== '/mcp') return send(404, { error: 'Not found' });
     if (req.method !== 'POST') { res.setHeader('Allow', 'POST'); return send(405, { error: 'POST required' }); }
-    const actual = Buffer.from(req.headers.authorization ?? '');
-    if (actual.length !== expected.length || !timingSafeEqual(actual, expected)) { res.setHeader('WWW-Authenticate', 'Bearer'); return send(401, { error: 'Unauthorized' }); }
+    if (oauth) {
+      const auth = await oauth.authorize(req.headers.authorization);
+      if (auth === 'busy' || auth === 'unavailable') { res.setHeader('Retry-After', '5'); return send(auth === 'busy' ? 429 : 503, { error: 'Authorization temporarily unavailable' }); }
+      if (auth !== 'ok') { res.setHeader('WWW-Authenticate', oauth.challenge + (auth === 'forbidden' ? ', error="insufficient_scope"' : req.headers.authorization ? ', error="invalid_token"' : '')); return send(auth === 'forbidden' ? 403 : 401, { error: 'Access denied' }); }
+    } else {
+      const actual = Buffer.from(req.headers.authorization ?? '');
+      if (!expected || actual.length !== expected.length || !timingSafeEqual(actual, expected)) { res.setHeader('WWW-Authenticate', 'Bearer'); return send(401, { error: 'Unauthorized' }); }
+    }
     if (req.headers['content-type']?.split(';')[0].trim().toLowerCase() !== 'application/json') return send(415, { error: 'JSON required' });
     const accept = req.headers.accept ?? '';
     if (!accepts(accept, 'application/json') || !accepts(accept, 'text/event-stream')) return send(406, { error: 'Both MCP response media types required' });
@@ -71,5 +81,8 @@ export function makeServer(token: string) {
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   const port = Number(process.env.PORT ?? 8787);
   if (!Number.isInteger(port) || port < 1 || port > 65535) throw new Error('Invalid PORT');
-  makeServer(process.env.BRIDGE_TEST_TOKEN ?? '').listen(port, '127.0.0.1', () => console.log('Local MCP probe listening on 127.0.0.1:' + port));
+  const mode = process.env.BRIDGE_AUTH_MODE ?? 'local';
+  if (mode !== 'local' && mode !== 'oauth') throw new Error('Invalid BRIDGE_AUTH_MODE');
+  const auth = mode === 'oauth' ? makeOAuth(oauthConfig(process.env)) : process.env.BRIDGE_TEST_TOKEN ?? '';
+  makeServer(auth).listen(port, '127.0.0.1', () => console.log('Local MCP probe listening on 127.0.0.1:' + port));
 }

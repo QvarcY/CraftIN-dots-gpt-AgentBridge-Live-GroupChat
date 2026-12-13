@@ -1,0 +1,21 @@
+# OAuth resource server experiment
+
+The default local test token mode is unchanged. Never expose that mode through a reverse proxy or tunnel. OAuth mode implements protected resource metadata (RFC 9728) and authenticated token introspection (RFC 7662), not an authorization server. Both modes bind to loopback.
+
+Required environment variables for OAuth mode:
+- BRIDGE_AUTH_MODE=oauth
+- BRIDGE_RESOURCE: canonical HTTPS MCP URL ending in /mcp.
+- BRIDGE_ISSUER: trusted OAuth issuer URL, exact match to the introspection response.
+- BRIDGE_INTROSPECTION_URL: configured HTTPS token introspection endpoint; redirects are rejected.
+- BRIDGE_INTROSPECTION_CLIENT_ID and BRIDGE_INTROSPECTION_CLIENT_SECRET: confidential introspection credentials (HTTP Basic).
+- BRIDGE_ALLOWED_SUBJECT: one authorized user subject identifier.
+
+The provider must support authorization code with PKCE S256, OAuth discovery, resource indicators, a compatible ChatGPT client registration method, and introspection returning active, iss, aud (exactly the MCP resource), sub, exp and scope including bridge:read. These claims are deliberately required; RFC 7662 alone does not guarantee their presence. No provider has been selected or tested. No tokens or secrets in Git or logs. No automatic discovery from untrusted token input.
+
+GET /.well-known/oauth-protected-resource/mcp is public metadata. Unauthenticated MCP POST returns 401 with the metadata challenge; valid credentials with insufficient authorization return 403. Provider failures return 503. Per-process token bucket allows burst 60, sustained 1/s, max four concurrent introspections, five-second outbound timeout; this is a prototype guard, not distributed or per-user production rate limiting. No introspection cache.
+
+Local tests use synthetic mocked provider responses, not a real OAuth login. Run npm test; 26/26 passed on Node 22.16.0. No GitHub Actions, hosted CI or reruns without explicit owner approval.
+
+Before exposure: independent audit, actual provider compatibility and login test, HTTPS reverse proxy with request limits and credential-safe logging, and separate ChatGPT and Dot connectivity tests. No Events or write tools implemented. Gate A remains open.
+
+References: https://developers.openai.com/plugins/build/auth ; https://modelcontextprotocol.io/specification/2026-07-28/basic/authorization ; https://www.rfc-editor.org/rfc/rfc9728.html ; https://www.rfc-editor.org/rfc/rfc7662.html
