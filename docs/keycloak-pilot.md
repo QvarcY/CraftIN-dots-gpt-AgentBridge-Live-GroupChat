@@ -1,6 +1,6 @@
-# Keycloak compatibility gate (not deployed)
+# Keycloak compatibility gate (local pilot reported PASS; not deployed)
 
-Keycloak is the first provider candidate, not an accepted production dependency. Its RFC 8707 support is version-dependent and experimental in relevant versions; verify the exact supported, security-patched release and feature flag before installing. Do not substitute static audience mapping for proof that resource is validated. The earlier review proposed a resource client whose client ID and resource_url both equal the exact MCP HTTPS URL; verify this with the selected release and do not disable audience enforcement.
+Keycloak 26.8.2 passed the reported isolated pilot at 72cb607; see [pilot results and limitations](keycloak-pilot-results.md). It is not an accepted production dependency. Its RFC 8707 support is version-dependent and experimental in relevant versions; verify the exact supported, security-patched release and feature flag before installing. Do not substitute static audience mapping for proof that resource is validated. The earlier review proposed a resource client whose client ID and resource_url both equal the exact MCP HTTPS URL; verify this with the selected release and do not disable audience enforcement.
 
 ## Isolated local laboratory
 
