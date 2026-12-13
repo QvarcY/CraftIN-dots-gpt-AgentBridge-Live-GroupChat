@@ -44,7 +44,8 @@ export function makeServer(token: string | OAuth) {
     if (oauth) {
       const auth = await oauth.authorize(req.headers.authorization);
       if (auth === 'busy' || auth === 'unavailable') { res.setHeader('Retry-After', '5'); return send(auth === 'busy' ? 429 : 503, { error: 'Authorization temporarily unavailable' }); }
-      if (auth !== 'ok') { res.setHeader('WWW-Authenticate', oauth.challenge + (auth === 'forbidden' ? ', error="insufficient_scope"' : req.headers.authorization ? ', error="invalid_token"' : '')); return send(auth === 'forbidden' ? 403 : 401, { error: 'Access denied' }); }
+      if (auth === 'forbidden') return send(403, { error: 'Access denied' });
+      if (auth !== 'ok') { res.setHeader('WWW-Authenticate', oauth.challenge + (auth === 'insufficient_scope' ? ', error="insufficient_scope"' : req.headers.authorization ? ', error="invalid_token"' : '')); return send(auth === 'insufficient_scope' ? 403 : 401, { error: 'Access denied' }); }
     } else {
       const actual = Buffer.from(req.headers.authorization ?? '');
       if (!expected || actual.length !== expected.length || !timingSafeEqual(actual, expected)) { res.setHeader('WWW-Authenticate', 'Bearer'); return send(401, { error: 'Unauthorized' }); }
