@@ -1,0 +1,55 @@
+import { createServer } from 'node:http';
+import { timingSafeEqual } from 'node:crypto';
+import { pathToFileURL } from 'node:url';
+
+export const VERSION = '2026-07-28';
+const PREFIX = 'io.modelcontextprotocol/';
+const META = { [PREFIX + 'serverInfo']: { name: 'craftin-agentbridge', version: '0.1.0-alpha.1' } };
+const TOOL = { name: 'ping', description: 'Return a fixed synthetic connectivity marker.', inputSchema: { type: 'object', additionalProperties: false }, annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false } };
+const object = (v: unknown): v is Record<string, any> => !!v && typeof v === 'object' && !Array.isArray(v);
+const MAX_BYTES = 16384;
+export function makeServer(token: string) {
+  if (!/^[A-Za-z0-9_-]{32,128}$/.test(token)) throw new Error('Set BRIDGE_TEST_TOKEN to a random base64url token (32–128 characters).');
+  const expected = Buffer.from('Bearer ' + token);
+  return createServer({ requestTimeout: 10000, headersTimeout: 5000 }, async (req, res) => {
+    const send = (status: number, body: unknown) => { res.writeHead(status, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff' }); res.end(JSON.stringify(body)); };
+    const error = (status: number, id: unknown, code: number, message: string, data?: unknown) => send(status, { jsonrpc: '2.0', id, error: { code, message, ...(data === undefined ? {} : { data }) } });
+    if (req.headers.origin !== undefined) return send(403, { error: 'Browser origins are not allowed in this local probe' });
+    if (req.url !== '/mcp') return send(404, { error: 'Not found' });
+    if (req.method !== 'POST') { res.setHeader('Allow', 'POST'); return send(405, { error: 'POST required' }); }
+    const actual = Buffer.from(req.headers.authorization ?? '');
+    if (actual.length !== expected.length || !timingSafeEqual(actual, expected)) { res.setHeader('WWW-Authenticate', 'Bearer'); return send(401, { error: 'Unauthorized' }); }
+    if (req.headers['content-type']?.split(';')[0].trim().toLowerCase() !== 'application/json') return send(415, { error: 'JSON required' });
+    const accept = (req.headers.accept ?? '').split(',').map(x => x.split(';')[0].trim().toLowerCase());
+    if (!accept.includes('application/json') || !accept.includes('text/event-stream')) return send(406, { error: 'Both MCP response media types required' });
+    let input: unknown;
+    try {
+      const chunks: Buffer[] = []; let size = 0;
+      for await (const chunk of req) { size += chunk.length; if (size > MAX_BYTES) { res.setHeader('Connection', 'close'); return send(413, { error: 'Body too large' }); } chunks.push(chunk); }
+      input = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(Buffer.concat(chunks)));
+    } catch { return error(400, null, -32700, 'Parse error'); }
+    if (!object(input) || input.jsonrpc !== '2.0' || typeof input.method !== 'string' || !(typeof input.id === 'string' || Number.isSafeInteger(input.id))) return error(400, null, -32600, 'Invalid request');
+    const { id, method, params } = input;
+    if (!object(params) || !object(params._meta) || typeof params._meta[PREFIX + 'protocolVersion'] !== 'string' || !object(params._meta[PREFIX + 'clientCapabilities'])) return error(400, id, -32602, 'Required request metadata missing');
+    const version = params._meta[PREFIX + 'protocolVersion'];
+    if (req.headers['mcp-protocol-version'] !== version || req.headers['mcp-method'] !== method) return error(400, id, -32020, 'Header mismatch');
+    if (version !== VERSION) return error(400, id, -32022, 'Unsupported protocol version', { supported: [VERSION], requested: version });
+    const result = (value: object) => send(200, { jsonrpc: '2.0', id, result: { ...value, _meta: META } });
+    if (method === 'server/discover') return result({ resultType: 'complete', supportedVersions: [VERSION], capabilities: { tools: {} } });
+    if (method === 'ping') return result({});
+    if (method === 'tools/list') return result({ resultType: 'complete', tools: [TOOL] });
+    if (method === 'tools/call') {
+      const header = req.headers['mcp-name'];
+      const decoded = typeof header === 'string' && header.startsWith('=?base64?') && header.endsWith('?=') ? Buffer.from(header.slice(9, -2), 'base64').toString('utf8') : header;
+      if (typeof params.name !== 'string' || decoded !== params.name) return error(400, id, -32020, 'Tool name header mismatch');
+      if (params.name !== 'ping' || (params.arguments !== undefined && (!object(params.arguments) || Object.keys(params.arguments).length))) return error(400, id, -32602, 'Unknown tool or invalid arguments');
+      return result({ resultType: 'complete', content: [{ type: 'text', text: 'agentbridge-pong-v1' }], isError: false });
+    }
+    return error(404, id, -32601, 'Method not found');
+  });
+}
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+  const port = Number(process.env.PORT ?? 8787);
+  if (!Number.isInteger(port) || port < 1 || port > 65535) throw new Error('Invalid PORT');
+  makeServer(process.env.BRIDGE_TEST_TOKEN ?? '').listen(port, '127.0.0.1', () => console.log('Local MCP probe listening on 127.0.0.1:' + port));
+}
