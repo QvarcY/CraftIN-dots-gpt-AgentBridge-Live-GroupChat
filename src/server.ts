@@ -8,6 +8,26 @@ const META = { [PREFIX + 'serverInfo']: { name: 'craftin-agentbridge', version: 
 const TOOL = { name: 'ping', description: 'Return a fixed synthetic connectivity marker.', inputSchema: { type: 'object', additionalProperties: false }, annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false } };
 const object = (v: unknown): v is Record<string, any> => !!v && typeof v === 'object' && !Array.isArray(v);
 const MAX_BYTES = 16384;
+function accepts(header: string, mediaType: string): boolean {
+  return header.split(',').some(entry => {
+    const [type, ...parameters] = entry.split(';').map(x => x.trim().toLowerCase());
+    if (type !== mediaType) return false;
+    const weights = parameters.filter(x => /^q\s*=/.test(x));
+    if (!weights.length) return true;
+    if (weights.length !== 1) return false;
+    const q = weights[0].split('=')[1].trim();
+    return /^(?:0(?:\.\d{0,3})?|1(?:\.0{0,3})?)$/.test(q) && Number(q) > 0;
+  });
+}
+function decodeName(header: string | undefined): string | undefined {
+  if (!header || !/^[\x20-\x7e\t]+$/.test(header)) return undefined;
+  if (!header.startsWith('=?base64?') || !header.endsWith('?=')) return header;
+  const encoded = header.slice(9, -2);
+  const bytes = Buffer.from(encoded, 'base64');
+  if (bytes.toString('base64') !== encoded) return undefined;
+  try { return new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(bytes); }
+  catch { return undefined; }
+}
 export function makeServer(token: string) {
   if (!/^[A-Za-z0-9_-]{32,128}$/.test(token)) throw new Error('Set BRIDGE_TEST_TOKEN to a random base64url token (32–128 characters).');
   const expected = Buffer.from('Bearer ' + token);
@@ -20,8 +40,8 @@ export function makeServer(token: string) {
     const actual = Buffer.from(req.headers.authorization ?? '');
     if (actual.length !== expected.length || !timingSafeEqual(actual, expected)) { res.setHeader('WWW-Authenticate', 'Bearer'); return send(401, { error: 'Unauthorized' }); }
     if (req.headers['content-type']?.split(';')[0].trim().toLowerCase() !== 'application/json') return send(415, { error: 'JSON required' });
-    const accept = (req.headers.accept ?? '').split(',').map(x => x.split(';')[0].trim().toLowerCase());
-    if (!accept.includes('application/json') || !accept.includes('text/event-stream')) return send(406, { error: 'Both MCP response media types required' });
+    const accept = req.headers.accept ?? '';
+    if (!accepts(accept, 'application/json') || !accepts(accept, 'text/event-stream')) return send(406, { error: 'Both MCP response media types required' });
     let input: unknown;
     try {
       const chunks: Buffer[] = []; let size = 0;
@@ -30,19 +50,19 @@ export function makeServer(token: string) {
     } catch { return error(400, null, -32700, 'Parse error'); }
     if (!object(input) || input.jsonrpc !== '2.0' || typeof input.method !== 'string' || !(typeof input.id === 'string' || Number.isSafeInteger(input.id))) return error(400, null, -32600, 'Invalid request');
     const { id, method, params } = input;
+    if (method === 'initialize') return error(400, id, -32601, 'Legacy initialize is not supported; supported protocol: ' + VERSION, { supported: [VERSION] });
     if (!object(params) || !object(params._meta) || typeof params._meta[PREFIX + 'protocolVersion'] !== 'string' || !object(params._meta[PREFIX + 'clientCapabilities'])) return error(400, id, -32602, 'Required request metadata missing');
     const version = params._meta[PREFIX + 'protocolVersion'];
     if (req.headers['mcp-protocol-version'] !== version || req.headers['mcp-method'] !== method) return error(400, id, -32020, 'Header mismatch');
     if (version !== VERSION) return error(400, id, -32022, 'Unsupported protocol version', { supported: [VERSION], requested: version });
     const result = (value: object) => send(200, { jsonrpc: '2.0', id, result: { ...value, _meta: META } });
     if (method === 'server/discover') return result({ resultType: 'complete', supportedVersions: [VERSION], capabilities: { tools: {} } });
-    if (method === 'ping') return result({});
     if (method === 'tools/list') return result({ resultType: 'complete', tools: [TOOL] });
     if (method === 'tools/call') {
-      const header = req.headers['mcp-name'];
-      const decoded = typeof header === 'string' && header.startsWith('=?base64?') && header.endsWith('?=') ? Buffer.from(header.slice(9, -2), 'base64').toString('utf8') : header;
-      if (typeof params.name !== 'string' || decoded !== params.name) return error(400, id, -32020, 'Tool name header mismatch');
-      if (params.name !== 'ping' || (params.arguments !== undefined && (!object(params.arguments) || Object.keys(params.arguments).length))) return error(400, id, -32602, 'Unknown tool or invalid arguments');
+      if (typeof params.name !== 'string' || (params.arguments !== undefined && !object(params.arguments))) return error(400, id, -32602, 'Invalid tool call parameters');
+      if (decodeName(req.headers['mcp-name'] as string | undefined) !== params.name) return error(400, id, -32020, 'Tool name header mismatch');
+      if (params.name !== 'ping') return error(400, id, -32602, 'Unknown tool');
+      if (params.arguments !== undefined && Object.keys(params.arguments).length) return result({ resultType: 'complete', content: [{ type: 'text', text: 'ping takes no arguments' }], isError: true });
       return result({ resultType: 'complete', content: [{ type: 'text', text: 'agentbridge-pong-v1' }], isError: false });
     }
     return error(404, id, -32601, 'Method not found');

@@ -1,6 +1,6 @@
 # Gate A: local connectivity probe
 
-This is a deliberately small, modern-only MCP 2.0 HTTP experiment targeting protocol 2026-07-28. It implements server/discover, tools/list, tools/call, and protocol ping. The only model-callable tool is read-only ping, returning agentbridge-pong-v1. No events capability is advertised yet.
+This is a deliberately small, modern-only MCP 2.0 HTTP experiment targeting protocol 2026-07-28. It implements server/discover, tools/list and tools/call. The removed legacy protocol RPC ping is not supported. The only model-callable tool is read-only ping, returning agentbridge-pong-v1. No events capability is advertised yet.
 
 ## Run locally
 
@@ -26,6 +26,10 @@ curl -sS http://127.0.0.1:8787/mcp \
 ```
 
 Expected content text: agentbridge-pong-v1.
+
+## Testing policy
+
+Run tests locally with `npm test`. Do not add, enable, trigger or rerun GitHub Actions or other hosted CI without explicit repository-owner permission. The reviewed local probe passes 17 tests on Node.js 22.16.0; Node 24 was independently tested on the earlier nine-test revision only.
 
 ## Boundaries
 
