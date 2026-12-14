@@ -56,7 +56,8 @@ test('authenticated HTTP event discovery and subscription are opt-in',async()=>{
   const oauth=makeOAuth(config,async()=>Response.json({active:true,iss:config.issuer,aud:config.resource,sub:config.subject,exp:Math.floor(Date.now()/1000)+60,scope:'bridge:read',token_use:'access'}));
   const events=makeEvents({dir,hosts:['receiver.example.com'],principal:oauth.principal,authorize:oauth.authorize,polling:false,log:()=>{},deliver:async(_url,_headers,body)=>({status:200,body:JSON.stringify({challenge:JSON.parse(body).challenge})})});
   assert.throws(()=>makeServer('a'.repeat(32),events),/Events require OAuth/);
-  const server=makeServer(oauth,events);
+  const audit: Record<string, unknown>[]=[];
+  const server=makeServer(oauth,events,record=>audit.push(record));
   server.listen(0,'127.0.0.1');await once(server,'listening');
   try{
     const base='http://127.0.0.1:'+(server.address() as any).port+'/mcp';
@@ -79,5 +80,11 @@ test('authenticated HTTP event discovery and subscription are opt-in',async()=>{
     const removed=await complete('events/unsubscribe',{...params,delivery:{mode:'webhook',url:params.delivery.url}});
     assert.deepEqual(Object.keys(removed).sort(),['_meta','resultType']);
     assert.equal((await events.trigger('dot-probe'))?.results.length,0);
+    assert.ok(audit.some(r=>r.method==='events/list'&&r.http===401));
+    assert.ok(audit.some(r=>r.method==='server/discover'&&r.http===200&&r.events_capability===true));
+    assert.ok(audit.some(r=>r.method==='events/list'&&r.http===200&&r.event_count===1&&r.probe_advertised===true&&r.complete===true));
+    assert.ok(audit.some(r=>r.method==='events/subscribe'&&r.http===200&&r.complete===true));
+    const serialized=JSON.stringify(audit);
+    for(const sensitive of [secret,'Bearer sample','receiver.example.com','owner'])assert.ok(!serialized.includes(sensitive));
   }finally{server.close();await once(server,'close');events.close();rmSync(dir,{recursive:true,force:true});}
 });

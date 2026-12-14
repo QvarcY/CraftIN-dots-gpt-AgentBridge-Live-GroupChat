@@ -31,13 +31,34 @@ function decodeName(header: string | undefined): string | undefined {
   try { return new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(bytes); }
   catch { return undefined; }
 }
-export function makeServer(token: string | OAuth, events?: EventProbe) {
+const diagnosticMethods = new Set(['initialize', 'server/discover', 'tools/list', 'tools/call', 'events/list', 'events/subscribe', 'events/unsubscribe']);
+export function makeServer(token: string | OAuth, events?: EventProbe, audit?: (record: Record<string, unknown>) => void) {
   if (events && typeof token === 'string') throw new Error('Events require OAuth mode');
   const oauth = typeof token === 'string' ? undefined : token;
   if (typeof token === 'string' && !/^[A-Za-z0-9_-]{32,128}$/.test(token)) throw new Error('Set BRIDGE_TEST_TOKEN to a random base64url token (32–128 characters).');
   const expected = typeof token === 'string' ? Buffer.from('Bearer ' + token) : undefined;
   return createServer({ requestTimeout: 10000, headersTimeout: 5000 }, async (req, res) => {
-    const send = (status: number, body: unknown) => { res.writeHead(status, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff' }); res.end(JSON.stringify(body)); };
+    const candidate = req.headers['mcp-method'];
+    let observedMethod = typeof candidate === 'string' && diagnosticMethods.has(candidate) ? candidate : 'unknown';
+    const send = (status: number, body: unknown) => {
+      if (audit && req.url === '/mcp') {
+        const payload = object(body) ? body : {};
+        const result = object(payload.result) ? payload.result : {};
+        const error = object(payload.error) ? payload.error : {};
+        const record: Record<string, unknown> = {
+          time: new Date().toISOString(),
+          method: observedMethod,
+          http: status,
+          ...(typeof error.code === 'number' ? { rpc_error: error.code } : {}),
+          ...(observedMethod === 'server/discover' && object(result.capabilities) ? { events_capability: Object.hasOwn(result.capabilities, 'events') } : {}),
+          ...(observedMethod === 'events/list' && Array.isArray(result.events) ? { event_count: result.events.length, probe_advertised: result.events.some((event: unknown) => object(event) && event.name === 'bridge.probe.created') } : {}),
+          ...(result.resultType === 'complete' ? { complete: true } : {})
+        };
+        try { audit(record); } catch { /* diagnostics must not affect RPC behavior */ }
+      }
+      res.writeHead(status, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff' });
+      res.end(JSON.stringify(body));
+    };
     const error = (status: number, id: unknown, code: number, message: string, data?: unknown) => send(status, { jsonrpc: '2.0', id, error: { code, message, ...(data === undefined ? {} : { data }) } });
     if (req.headers.origin !== undefined) return send(403, { error: 'Browser origins are not allowed in this local probe' });
     if (oauth && req.url === metadataPath && req.method === 'GET') return send(200, oauth.metadata);
@@ -63,6 +84,7 @@ export function makeServer(token: string | OAuth, events?: EventProbe) {
     } catch { return error(400, null, -32700, 'Parse error'); }
     if (!object(input) || input.jsonrpc !== '2.0' || typeof input.method !== 'string' || !(typeof input.id === 'string' || Number.isSafeInteger(input.id))) return error(400, null, -32600, 'Invalid request');
     const { id, method, params } = input;
+    observedMethod = diagnosticMethods.has(method) ? method : 'unknown';
     if (method === 'initialize') return error(400, id, -32601, 'Legacy initialize is not supported; supported protocol: ' + VERSION, { supported: [VERSION] });
     if (!object(params) || !object(params._meta) || typeof params._meta[PREFIX + 'protocolVersion'] !== 'string' || !object(params._meta[PREFIX + 'clientCapabilities'])) return error(400, id, -32602, 'Required request metadata missing');
     const version = params._meta[PREFIX + 'protocolVersion'];
