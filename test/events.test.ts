@@ -1,0 +1,48 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { mkdtempSync, rmSync, readFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { createHmac } from 'node:crypto';
+import { makeEvents, parseSecret, publicIPv4, callbackURL, signature, subscriptionID } from '../src/events.ts';
+const secret='whsec_'+Buffer.alloc(32,7).toString('base64');
+const params={name:'bridge.probe.created',arguments:{room_id:'dot-probe'},delivery:{mode:'webhook',url:'https://receiver.example.com/callback',secret},cursor:null};
+test('callback URL, secret and address safeguards',()=>{
+  assert.equal(parseSecret(secret).length,32);
+  for(const s of ['whsec_a','whsec_'+Buffer.alloc(65).toString('base64'),'invalid'])assert.throws(()=>parseSecret(s));
+  for(const u of ['http://receiver.example.com','https://127.0.0.1','https://user@receiver.example.com','https://receiver.example.com:8443','https://receiver.example.com/#x','https://[::1]'])assert.throws(()=>callbackURL(u));
+  for(const ip of ['127.0.0.1','10.1.1.1','100.64.1.1','169.254.169.254','172.31.0.1','192.168.1.1','198.19.1.1','198.51.100.1','203.0.113.1','224.1.1.1','::1'])assert.equal(publicIPv4(ip),false);
+  assert.equal(publicIPv4('8.8.8.8'),true);
+  assert.equal(signature(secret,'id','123','{}'),'v1,'+createHmac('sha256',Buffer.alloc(32,7)).update('id.123.{}').digest('base64'));
+});
+test('signed challenge, idempotency, filter, recheck, persistence, unsubscribe and expiration',async()=>{
+  const dir=mkdtempSync(join(tmpdir(),'bridge-events-'));let t=1000000;let allowed=true;const calls:any[]=[];
+  const opts={dir,hosts:['receiver.example.com'],principal:'owner',authorize:async()=>allowed?'ok':'invalid',now:()=>t,polling:false,log:()=>{},deliver:async(_url:string,headers:Record<string,string>,body:string)=>{
+    const p=JSON.parse(body);calls.push({p,headers});
+    assert.equal(headers['webhook-signature'],signature(secret,headers['webhook-id'],headers['webhook-timestamp'],body));
+    return {status:200,body:JSON.stringify({challenge:p.challenge})};
+  }};
+  let e=makeEvents(opts);
+  try{
+    const list:any=await e.handle('events/list',{},'Bearer test','owner');assert.equal(list.events.length,1);
+    await assert.rejects(e.handle('events/subscribe',params,'Bearer test','other'));
+    await assert.rejects(e.handle('events/subscribe',{...params,delivery:{...params.delivery,url:'https://unapproved.example.org/x'}},'Bearer test','owner'));
+    const a:any=await e.handle('events/subscribe',params,'Bearer test','owner');
+    const b:any=await e.handle('events/subscribe',params,'Bearer test','owner');
+    assert.equal(a.id,b.id);assert.equal(a.id,subscriptionID('owner',params.delivery.url,'dot-probe'));assert.equal(calls.length,1);
+    await e.trigger('chatgpt-probe');assert.equal(calls.length,1);
+    const result:any=await e.trigger('dot-probe');assert.equal(result.results[0].outcome,'accepted');assert.equal(calls.length,2);
+    allowed=false;await e.trigger('dot-probe');assert.equal(calls.length,2);allowed=true;
+    e.close();e=makeEvents(opts);await e.trigger('dot-probe');assert.equal(calls.length,2);
+    await e.handle('events/subscribe',params,'Bearer test','owner');
+    await e.handle('events/unsubscribe',{...params,delivery:{mode:'webhook',url:params.delivery.url}},'Bearer test','owner');
+    await e.trigger('dot-probe');assert.equal(calls.length,2);
+    await e.handle('events/subscribe',{...params,ttlMs:100},'Bearer test','owner');t+=101;
+    await e.trigger('dot-probe');assert.equal(calls.length,3);
+    assert.ok(!readFileSync(join(dir,'status.json'),'utf8').includes(secret));
+  }finally{e.close();rmSync(dir,{recursive:true,force:true});}
+});
+test('bad verification response never stores subscription',async()=>{
+  const dir=mkdtempSync(join(tmpdir(),'bridge-events-'));const e=makeEvents({dir,hosts:['receiver.example.com'],principal:'owner',authorize:async()=>'ok',polling:false,log:()=>{},deliver:async()=>({status:200,body:'{}'})});
+  try{await assert.rejects(e.handle('events/subscribe',params,'Bearer test','owner'),/Callback endpoint/);const r:any=await e.trigger('dot-probe');assert.equal(r.results.length,0);}finally{e.close();rmSync(dir,{recursive:true,force:true});}
+});

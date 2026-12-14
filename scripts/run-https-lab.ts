@@ -1,0 +1,16 @@
+import { createServer } from 'node:https';
+import { readFileSync } from 'node:fs';
+import { makeServer } from '../src/server.ts';
+import { makeOAuth, oauthConfig } from '../src/oauth.ts';
+import { makeEvents } from '../src/events.ts';
+const oauth=makeOAuth(oauthConfig(process.env));
+const pfx=readFileSync(process.env.BRIDGE_TLS_PFX??'');
+const passphrase=process.env.BRIDGE_TLS_PASSWORD;
+const port=Number(process.env.PORT??18444);
+if(!Number.isInteger(port)||port<1||port>65535)throw Error('Invalid port');
+const events=process.env.BRIDGE_EVENTS_DIR?makeEvents({dir:process.env.BRIDGE_EVENTS_DIR,hosts:(process.env.BRIDGE_CALLBACK_HOSTS??'').split(','),principal:oauth.principal,authorize:oauth.authorize}):undefined;
+const app=makeServer(oauth,events);
+const server=createServer({pfx,passphrase,requestTimeout:15000,headersTimeout:5000},app.listeners('request')[0]);
+server.on('error',()=>{events?.close();process.exitCode=1;console.error('HTTPS listener failed');});
+server.listen(port,'127.0.0.1',()=>console.log('AgentBridge HTTPS READY; events '+(events?'enabled':'disabled')));
+for(const sig of ['SIGINT','SIGTERM'] as const)process.once(sig,()=>{events?.close();server.close(()=>process.exit(0));});

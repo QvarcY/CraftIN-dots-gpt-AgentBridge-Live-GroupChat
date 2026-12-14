@@ -3,6 +3,7 @@ import { timingSafeEqual } from 'node:crypto';
 import { pathToFileURL } from 'node:url';
 import { makeOAuth, oauthConfig, metadataPath } from './oauth.ts';
 import type { OAuth } from './oauth.ts';
+import type { EventProbe } from './events.ts';
 
 export const VERSION = '2026-07-28';
 const PREFIX = 'io.modelcontextprotocol/';
@@ -30,7 +31,8 @@ function decodeName(header: string | undefined): string | undefined {
   try { return new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(bytes); }
   catch { return undefined; }
 }
-export function makeServer(token: string | OAuth) {
+export function makeServer(token: string | OAuth, events?: EventProbe) {
+  if (events && typeof token === 'string') throw new Error('Events require OAuth mode');
   const oauth = typeof token === 'string' ? undefined : token;
   if (typeof token === 'string' && !/^[A-Za-z0-9_-]{32,128}$/.test(token)) throw new Error('Set BRIDGE_TEST_TOKEN to a random base64url token (32–128 characters).');
   const expected = typeof token === 'string' ? Buffer.from('Bearer ' + token) : undefined;
@@ -67,7 +69,15 @@ export function makeServer(token: string | OAuth) {
     if (req.headers['mcp-protocol-version'] !== version || req.headers['mcp-method'] !== method) return error(400, id, -32020, 'Header mismatch');
     if (version !== VERSION) return error(400, id, -32022, 'Unsupported protocol version', { supported: [VERSION], requested: version });
     const result = (value: object) => send(200, { jsonrpc: '2.0', id, result: { ...value, _meta: META } });
-    if (method === 'server/discover') return result({ resultType: 'complete', supportedVersions: [VERSION], capabilities: { tools: {} } });
+    if (method === 'server/discover') return result({ resultType: 'complete', supportedVersions: [VERSION], capabilities: { tools: {}, ...(events ? { events: {} } : {}) } });
+    if (events && oauth && ['events/list', 'events/subscribe', 'events/unsubscribe'].includes(method)) {
+      try {
+        return result(await events.handle(method, params, req.headers.authorization, oauth.principal));
+      } catch (e) {
+        const err = events.classify(e);
+        return error(200, id, err.code, err.message, err.data);
+      }
+    }
     if (method === 'tools/list') return result({ resultType: 'complete', tools: [TOOL] });
     if (method === 'tools/call') {
       if (typeof params.name !== 'string' || (params.arguments !== undefined && !object(params.arguments))) return error(400, id, -32602, 'Invalid tool call parameters');

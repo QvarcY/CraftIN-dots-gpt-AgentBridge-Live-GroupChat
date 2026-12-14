@@ -46,6 +46,6 @@ export function makeOAuth(config: Config, request: typeof fetch = fetch) {
       return 'ok';
     } catch { return 'unavailable'; } finally { pending--; }
   }
-  return { metadata, challenge, authorize };
+  return { metadata, challenge, authorize, principal: config.subject };
 }
 export type OAuth = ReturnType<typeof makeOAuth>;
