@@ -63,8 +63,21 @@ test('authenticated HTTP event discovery and subscription are opt-in',async()=>{
     const rpc=(method:string,params:any={},authorized=true)=>fetch(base,{method:'POST',headers:{...(authorized?{authorization:'Bearer sample'}:{}),'content-type':'application/json',accept:'application/json, text/event-stream','mcp-protocol-version':'2026-07-28','mcp-method':method},body:JSON.stringify({jsonrpc:'2.0',id:1,method,params:{...params,_meta:{'io.modelcontextprotocol/protocolVersion':'2026-07-28','io.modelcontextprotocol/clientCapabilities':{}}}})});
     assert.equal((await rpc('events/list',{},false)).status,401);
     assert.deepEqual((await (await rpc('server/discover')).json()).result.capabilities.events,{});
-    assert.equal((await (await rpc('events/list')).json()).result.events[0].name,'bridge.probe.created');
-    assert.match((await (await rpc('events/subscribe',params)).json()).result.id,/^sub_/);
-    assert.equal((await (await rpc('events/unsubscribe',{...params,delivery:{mode:'webhook',url:params.delivery.url}})).json()).result.resultType,'complete');
+    const complete=async(method:string,params:any={})=>{
+      const response=await rpc(method,params);
+      assert.equal(response.status,200);
+      const envelope=await response.json();
+      assert.equal(envelope.jsonrpc,'2.0');
+      assert.equal(envelope.id,1);
+      assert.equal(envelope.error,undefined);
+      assert.equal(envelope.result.resultType,'complete');
+      assert.equal(envelope.result._meta['io.modelcontextprotocol/serverInfo'].name,'craftin-agentbridge');
+      return envelope.result;
+    };
+    assert.equal((await complete('events/list')).events[0].name,'bridge.probe.created');
+    assert.match((await complete('events/subscribe',params)).id,/^sub_/);
+    const removed=await complete('events/unsubscribe',{...params,delivery:{mode:'webhook',url:params.delivery.url}});
+    assert.deepEqual(Object.keys(removed).sort(),['_meta','resultType']);
+    assert.equal((await events.trigger('dot-probe'))?.results.length,0);
   }finally{server.close();await once(server,'close');events.close();rmSync(dir,{recursive:true,force:true});}
 });

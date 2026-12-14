@@ -13,3 +13,7 @@ Run npm test before replacing the current MCP process. Existing 28 tests must co
 Reference: https://developers.openai.com/plugins/build/mcp-events
 
 No GitHub Actions, hosting purchase, new model API or personal identifiers.
+
+## Modern response envelope
+
+Windows regression at 9f87dab: 31/32 passed, exit 1. The authenticated Events HTTP test exposed a missing resultType discriminator. All successful MCP 2026-07-28 responses must include resultType: complete and the canonical serverInfo metadata, including otherwise-empty unsubscribe responses. The OpenAI event guide illustrates method-specific payloads without all modern envelope fields. Centralize the success discriminator and assert it on all three event methods; do not remove the failing assertion. Corrected revision awaits local execution. Reference: https://ts.sdk.modelcontextprotocol.io/v2/migration/support-2026-07-28 .

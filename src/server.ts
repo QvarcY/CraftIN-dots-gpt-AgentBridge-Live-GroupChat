@@ -68,7 +68,7 @@ export function makeServer(token: string | OAuth, events?: EventProbe) {
     const version = params._meta[PREFIX + 'protocolVersion'];
     if (req.headers['mcp-protocol-version'] !== version || req.headers['mcp-method'] !== method) return error(400, id, -32020, 'Header mismatch');
     if (version !== VERSION) return error(400, id, -32022, 'Unsupported protocol version', { supported: [VERSION], requested: version });
-    const result = (value: object) => send(200, { jsonrpc: '2.0', id, result: { ...value, _meta: META } });
+    const result = (value: object) => send(200, { jsonrpc: '2.0', id, result: { ...value, resultType: 'complete', _meta: META } });
     if (method === 'server/discover') return result({ resultType: 'complete', supportedVersions: [VERSION], capabilities: { tools: {}, ...(events ? { events: {} } : {}) } });
     if (events && oauth && ['events/list', 'events/subscribe', 'events/unsubscribe'].includes(method)) {
       try {
