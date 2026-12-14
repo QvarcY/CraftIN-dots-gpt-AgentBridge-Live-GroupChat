@@ -13,4 +13,4 @@ const app=makeServer(oauth,events);
 const server=createServer({pfx,passphrase,requestTimeout:15000,headersTimeout:5000},app.listeners('request')[0]);
 server.on('error',()=>{events?.close();process.exitCode=1;console.error('HTTPS listener failed');});
 server.listen(port,'127.0.0.1',()=>console.log('AgentBridge HTTPS READY; events '+(events?'enabled':'disabled')));
-for(const sig of ['SIGINT','SIGTERM'] as const)process.once(sig,()=>{events?.close();server.close(()=>process.exit(0));});
+for(const sig of ['SIGINT','SIGTERM'] as const)process.once(sig,()=>{events?.close();server.close();});

@@ -92,7 +92,9 @@ export function makeEvents(opts: Options) {
   const statusFile=join(dir,'status.json');
   let subs: Subscription[]=[];
   const auth=new Map<string,string>();
-  let busy=false,closed=false;
+  let busy=false,closed=false,lockReleased=false;
+  function releaseLock(){if(!lockReleased){lockReleased=true;if(existsSync(lock))unlinkSync(lock);}}
+  function finish(){busy=false;if(closed)releaseLock();}
   function atomic(path:string,value:unknown) {
     const tmp=path+'.'+randomUUID()+'.tmp';
     try {writeFileSync(tmp,JSON.stringify(value),{flag:'wx',mode:0o600});renameSync(tmp,path);}
@@ -106,7 +108,7 @@ export function makeEvents(opts: Options) {
     if(old!==subs.length)save();
   }
   function status(last?:object) {
-    atomic(statusFile,{subscriptions:ROOMS.map(room=>({room_id:room,active:subs.filter(s=>s.room===room&&s.expires>now()).length,live_authorization:subs.filter(s=>s.room===room&&s.expires>now()&&auth.has(s.id)).length})),...(last?{last}: {})});
+    atomic(statusFile,{subscriptions:ROOMS.map(room=>({room_id:room,active:subs.filter(s=>s.room===room&&s.expires>now()).length,authorization_present:subs.filter(s=>s.room===room&&s.expires>now()&&auth.has(s.id)).length})),...(last?{last}: {})});
   }
   try {
     if(existsSync(file)){
@@ -177,10 +179,11 @@ export function makeEvents(opts: Options) {
         if(r.status<200||r.status>=300||typeof echoed!=='string'||Buffer.byteLength(echoed)!==Buffer.byteLength(challenge)||!timingSafeEqual(Buffer.from(echoed),Buffer.from(challenge)))throw cbError('challenge_failed');
       }else s.verified=old.verified;
       if(s.expires<=now())throw cbError('expired');
-      subs=subs.filter(x=>x.id!==id);subs.push(s);save();auth.set(id,header);status();
+      if(closed)throw new EventError(-32000,'Event probe shutting down');
+      const next=subs.filter(x=>x.id!==id);next.push(s);atomic(file,next);subs=next;auth.set(id,header);status();
       log('EVENT SUBSCRIBED '+room);
       return {id,refreshBefore:new Date(s.expires).toISOString(),cursor:null,truncated:false};
-    }finally{busy=false;}
+    }finally{finish();}
   }
   async function trigger(room:string) {
     if(closed||busy||!ROOMS.includes(room as any))return;
@@ -208,21 +211,23 @@ export function makeEvents(opts: Options) {
         log('EVENT DELIVERY '+room+' '+eventId+' '+outcome+' '+String(http??''));
       }
       const last={room_id:room,event_id:eventId,timestamp,results};status(last);return last;
-    }finally{busy=false;}
+    }finally{finish();}
   }
   const timer=opts.polling===false?undefined:setInterval(()=>{
     if(busy||closed)return;
     for(const room of ROOMS){
       const path=join(dir,'trigger-'+room);
       if(existsSync(path)){
+        const fresh=now()-statSync(path).mtimeMs<=120_000;
         unlinkSync(path);
-        void trigger(room).catch(()=>log('EVENT DELIVERY INTERNAL ERROR'));
+        if(fresh)void trigger(room).catch(()=>log('EVENT DELIVERY INTERNAL ERROR'));
+        else log('EVENT TRIGGER EXPIRED '+room);
         break;
       }
     }
   },500);
   timer?.unref();
-  function close(){closed=true;if(timer)clearInterval(timer);auth.clear();if(existsSync(lock))unlinkSync(lock);}
+  function close(){closed=true;if(timer)clearInterval(timer);auth.clear();if(!busy)releaseLock();}
   function classify(e:unknown){return e instanceof EventError?{code:e.code,message:e.message,data:e.data}:{code:-32603,message:'Internal event error',data:undefined};}
   return {handle,trigger,close,classify};
 }

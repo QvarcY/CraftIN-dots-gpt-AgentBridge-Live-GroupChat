@@ -4,6 +4,9 @@ import { mkdtempSync, rmSync, readFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createHmac } from 'node:crypto';
+import { once } from 'node:events';
+import { makeOAuth } from '../src/oauth.ts';
+import { makeServer } from '../src/server.ts';
 import { makeEvents, parseSecret, publicIPv4, callbackURL, signature, subscriptionID } from '../src/events.ts';
 const secret='whsec_'+Buffer.alloc(32,7).toString('base64');
 const params={name:'bridge.probe.created',arguments:{room_id:'dot-probe'},delivery:{mode:'webhook',url:'https://receiver.example.com/callback',secret},cursor:null};
@@ -45,4 +48,23 @@ test('signed challenge, idempotency, filter, recheck, persistence, unsubscribe a
 test('bad verification response never stores subscription',async()=>{
   const dir=mkdtempSync(join(tmpdir(),'bridge-events-'));const e=makeEvents({dir,hosts:['receiver.example.com'],principal:'owner',authorize:async()=>'ok',polling:false,log:()=>{},deliver:async()=>({status:200,body:'{}'})});
   try{await assert.rejects(e.handle('events/subscribe',params,'Bearer test','owner'),/Callback endpoint/);const r:any=await e.trigger('dot-probe');assert.equal(r.results.length,0);}finally{e.close();rmSync(dir,{recursive:true,force:true});}
+});
+
+test('authenticated HTTP event discovery and subscription are opt-in',async()=>{
+  const dir=mkdtempSync(join(tmpdir(),'bridge-events-http-'));
+  const config={resource:'https://bridge.example/mcp',issuer:'https://auth.example',endpoint:'https://auth.example/introspect',clientId:'probe',clientSecret:'synthetic',subject:'owner',accessTokenKindClaim:'token_use',accessTokenKindValue:'access'};
+  const oauth=makeOAuth(config,async()=>Response.json({active:true,iss:config.issuer,aud:config.resource,sub:config.subject,exp:Math.floor(Date.now()/1000)+60,scope:'bridge:read',token_use:'access'}));
+  const events=makeEvents({dir,hosts:['receiver.example.com'],principal:oauth.principal,authorize:oauth.authorize,polling:false,log:()=>{},deliver:async(_url,_headers,body)=>({status:200,body:JSON.stringify({challenge:JSON.parse(body).challenge})})});
+  assert.throws(()=>makeServer('a'.repeat(32),events),/Events require OAuth/);
+  const server=makeServer(oauth,events);
+  server.listen(0,'127.0.0.1');await once(server,'listening');
+  try{
+    const base='http://127.0.0.1:'+(server.address() as any).port+'/mcp';
+    const rpc=(method:string,params:any={},authorized=true)=>fetch(base,{method:'POST',headers:{...(authorized?{authorization:'Bearer sample'}:{}),'content-type':'application/json',accept:'application/json, text/event-stream','mcp-protocol-version':'2026-07-28','mcp-method':method},body:JSON.stringify({jsonrpc:'2.0',id:1,method,params:{...params,_meta:{'io.modelcontextprotocol/protocolVersion':'2026-07-28','io.modelcontextprotocol/clientCapabilities':{}}}})});
+    assert.equal((await rpc('events/list',{},false)).status,401);
+    assert.deepEqual((await (await rpc('server/discover')).json()).result.capabilities.events,{});
+    assert.equal((await (await rpc('events/list')).json()).result.events[0].name,'bridge.probe.created');
+    assert.match((await (await rpc('events/subscribe',params)).json()).result.id,/^sub_/);
+    assert.equal((await (await rpc('events/unsubscribe',{...params,delivery:{mode:'webhook',url:params.delivery.url}})).json()).result.resultType,'complete');
+  }finally{server.close();await once(server,'close');events.close();rmSync(dir,{recursive:true,force:true});}
 });
